@@ -1,0 +1,37 @@
+name: Open pull request
+description: Publish the agent's work as a pull request under the bot's identity. The agent itself never holds this token.
+inputs:
+  token: { required: true, description: Bot token with contents and pull-requests write }
+  branch: { required: true, description: Branch to push }
+  title: { required: true, description: Title }
+  body-file: { required: true, description: File with the description }
+  paths: { required: true, description: Paths to commit; anything else the agent touched is left out }
+  labels: { default: "", description: Comma-separated labels }
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        BRANCH: ${{ inputs.branch }}
+        TITLE: ${{ inputs.title }}
+        BODY_FILE: ${{ inputs.body-file }}
+        PATHS: ${{ inputs.paths }}
+        LABELS: ${{ inputs.labels }}
+      run: |
+        git config user.name "sdlc-agent[bot]"
+        git config user.email "sdlc-agent@users.noreply.github.com"
+        [ "$(git branch --show-current)" = "$BRANCH" ] || git switch -c "$BRANCH"
+        read -ra paths <<< "$PATHS"
+        for path in "${paths[@]}"; do if [ -e "$path" ]; then git add -- "$path"; fi; done
+        git diff --cached --quiet || git commit -m "$TITLE"
+        if [ -z "$(git log --oneline origin/main..HEAD)" ]; then echo "::error::the agent produced nothing to publish"; exit 1; fi
+        gh auth setup-git
+        git push origin "HEAD:refs/heads/$BRANCH"
+        args=(--head "$BRANCH" --base main --title "$TITLE" --body-file "$BODY_FILE")
+        IFS=, read -ra labels <<< "$LABELS"
+        for label in "${labels[@]}"; do
+          gh label create "$label" --force > /dev/null
+          args+=(--label "$label")
+        done
+        gh pr create "${args[@]}"

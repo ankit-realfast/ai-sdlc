@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "deploy": { "command": "python", "args": ["sdlc/mcp_server.py"] }
+  }
+}

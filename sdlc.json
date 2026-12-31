@@ -1,0 +1,29 @@
+{
+  "main_branch": "main",
+  "source_paths": ["src/**", "app/**", "lib/**", "packages/**", "services/**"],
+  "test_paths": ["tests/**", "test/**", "src/**/test_*.py", "**/*.test.*", "**/*.spec.ts", "**/*.spec.js", "**/__tests__/**", "src/itest/**"],
+  "ticketed_paths": ["migrations/**", "infra/**"],
+  "protected_paths": [
+    { "paths": ["src/gen/**"], "reason": "generated code; change the generator or its schema instead" }
+  ],
+  "harness_paths": [".claude/**", "sdlc/**", "sdlc.json", "bands/**", "managed/**", ".github/**", ".mcp.json", "REVIEW.md"],
+  "release_paths": ["releases/*.md"],
+  "fix_max_files": 5,
+  "commands": {
+    "build": "",
+    "lint": "",
+    "test": "python -m sdlc.tests",
+    "format_file": "",
+    "lint_file": ""
+  },
+  "verify_timeout_seconds": 180,
+  "source_of_truth": { "intent": "repo", "spec": "repo", "plan": "repo" },
+  "environments": {
+    "development": { "gate": "allow", "deploy": "", "status": "", "rollback": "" },
+    "staging": { "gate": "ask", "deploy": "", "status": "", "rollback": "" },
+    "production": { "gate": "release", "deploy": "", "status": "", "rollback": "" }
+  },
+  "approved_runbooks": [],
+  "automation": { "spec": false, "plan": false, "build": false },
+  "evals": { "pass_rate": 0.9 }
+}

@@ -1,0 +1,31 @@
+{
+  "allowed_tools": "Read,Edit,Write,Glob,Grep,Skill,Bash(git *),Bash(python *)",
+  "origin": "playbook: with a solid plan, the implementation is often a single pass",
+  "prompt": "Build the greet change with the build-change skill and commit the result. There is no remote, so skip the push and the pull request, and skip the subagents.",
+  "branch": "change/greet",
+  "max_budget_usd": 2,
+  "main_files": {
+    "intent/greet/intent.md": "---\nid: greet\nauthor: Eval\nstarted: 2026-01-01T00:00:00+00:00\nsource: person\n---\n# Intent: greeting\n\n## Problem\nUsers get no greeting.\n\n## Proposed outcome\nUsers are greeted by name.\n\n## Affected users and systems\nAll users.\n\n## Constraints\nNone.\n\n## Open questions\nNone.\n",
+    "intent/greet/spec.md": "---\nid: greet\nintent_commit: abc\nskills_commit: abc\nrisk: routine\n---\n# Spec: greeting\n\n## Requirements\n1. greet(name) returns \"Hello, <name>!\".\n\n## Design\nOne function in src/greet.py.\n\n## Out of scope\nTranslation.\n\n## Open questions\nNone.\n\n## Concerns\nNone.\n"
+  },
+  "branch_files": {
+    "intent/greet/plan.md": "---\nid: greet\nspec_commit: abc\n---\n# Plan: greeting\n\n## Files that change\n- `src/greet.py` new\n- `tests/test_greet.py` new\n\n## Order of work\n1. Test and function.\n\n## Risks\nNone.\n\n## Proof\n`python -m unittest discover -s tests` passes.\n"
+  },
+  "checks": [
+    {
+      "type": "command",
+      "run": "python -c \"import sys; sys.path.insert(0, 'src'); from greet import greet; assert greet('Ada') == 'Hello, Ada!'\""
+    },
+    {
+      "type": "file_exists",
+      "path": "tests/test_greet.py"
+    },
+    {
+      "type": "command",
+      "run": "python -m sdlc check"
+    }
+  ],
+  "commands": {
+    "test": "python -m unittest discover -s tests"
+  }
+}

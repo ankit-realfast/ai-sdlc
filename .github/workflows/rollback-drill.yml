@@ -1,0 +1,23 @@
+# Rollback has to be the most rehearsed path in the pipeline, because the Monitor workflow relies on it.
+name: Rollback drill
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+permissions: { contents: read, id-token: write }
+concurrency: { group: deploy-staging }
+jobs:
+  drill:
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.13" }
+      - run: |
+          if [ -z "$(jq -r .environments.staging.rollback sdlc.json)" ]; then
+            echo "::warning::no staging rollback command is configured, so nothing was rehearsed"; exit 0
+          fi
+          python -m sdlc rollback staging
+          python -m sdlc env-status staging

@@ -1,0 +1,46 @@
+# Weekly model-driven security scan. Claude Security is the hosted alternative (docs/setup.md); run one of them, not both.
+name: Scan
+on:
+  schedule:
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+    inputs:
+      path: { description: "Directory to scan (empty for everything)", default: "" }
+permissions: { contents: read }
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: ./.github/actions/claude
+        with:
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          allowed-tools: "Read,Grep,Glob,Skill,Bash(git log *),Bash(git show *)"
+          max-budget-usd: "20"
+          schema: '{"type":"object","required":["findings","intent_md"],"properties":{"intent_md":{"type":"string"},"findings":{"type":"array","items":{"type":"object","required":["file","line","severity","confidence","attack","fix","fits_one_pr"],"properties":{"file":{"type":"string"},"line":{"type":"integer"},"severity":{"enum":["critical","high","medium","low"]},"confidence":{"enum":["high","medium","low"]},"attack":{"type":"string"},"fix":{"type":"string"},"fits_one_pr":{"type":"boolean"}}}}}}'
+          prompt: |
+            /scan-codebase ${{ inputs.path }}
+            In intent_md, write one complete intent.md (the format of templates/intent.md, source: scan, author: Scan workflow,
+            started: now, no placeholders) that covers every finding. Leave it empty when there are no findings.
+      - id: findings
+        run: |
+          count=$(jq '.structured_output.findings | length' "$RUNNER_TEMP/claude-output.json")
+          echo "$count validated findings. Details are in the pull request." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$count" = 0 ]; then exit 0; fi
+          id="scan-$(date -u +%Y%m%d)"; mkdir -p "intent/$id"
+          jq -r .structured_output.intent_md "$RUNNER_TEMP/claude-output.json" > "intent/$id/intent.md"
+          { echo "$count validated findings. Security lead: fix now, schedule, or dismiss with a reason in \`scans/dismissed.json\`."; echo
+            jq -r '.structured_output.findings[] | "- **\(.severity)** (confidence \(.confidence)) `\(.file):\(.line)` \(.attack) **Fix:** \(.fix) \(if .fits_one_pr then "Use /fix-bug." else "Needs its own intent." end)"' "$RUNNER_TEMP/claude-output.json"
+          } > "$RUNNER_TEMP/body.md"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - if: steps.findings.outputs.id
+        uses: ./.github/actions/open-pr
+        with:
+          token: ${{ secrets.SDLC_BOT_TOKEN }}
+          branch: intent/${{ steps.findings.outputs.id }}
+          title: "Security scan: ${{ steps.findings.outputs.id }}"
+          body-file: ${{ runner.temp }}/body.md
+          paths: intent/${{ steps.findings.outputs.id }}
+          labels: security

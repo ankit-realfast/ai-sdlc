@@ -1,0 +1,8 @@
+.sdlc/
+evals/results/*
+!evals/results/.gitkeep
+__pycache__/
+.env
+.env.*
+.claude/settings.local.json
+.claude/worktrees/

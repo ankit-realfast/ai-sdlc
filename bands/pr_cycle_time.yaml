@@ -1,0 +1,10 @@
+metric: pr_cycle_time
+source: python -m sdlc.sources pr_cycle_time
+baseline: rolling_30d
+rules: western_electric
+bad: up
+min_sigma: 1
+tiers:
+  1sigma: { action: log }
+  2sigma: { action: diagnose, tools: "Read,Grep,Glob,Bash(gh pr list *),Bash(gh pr view *)" }
+  3sigma: { action: diagnose, tools: "Read,Grep,Glob,Bash(gh pr list *),Bash(gh pr view *)" }

@@ -1,0 +1,32 @@
+name: Run Claude
+description: Run one non-interactive Claude Code step. The agent gets no GitHub write token; a later step publishes what it made.
+inputs:
+  prompt: { required: true, description: What to do }
+  allowed-tools: { required: true, description: Tools the agent may use without asking }
+  anthropic-api-key: { required: true, description: API key }
+  schema: { default: "", description: JSON Schema for structured output }
+  output: { default: "claude-output.json", description: File in RUNNER_TEMP that receives the result }
+  github-read-token: { default: "", description: Read-only token for gh }
+  max-budget-usd: { default: "5", description: Spending limit for this step }
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v6
+      with: { python-version: "3.13" }
+    - shell: bash
+      run: command -v claude || npm install -g @anthropic-ai/claude-code
+    - shell: bash
+      env:
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        GH_TOKEN: ${{ inputs.github-read-token }}
+        PROMPT: ${{ inputs.prompt }}
+        TOOLS: ${{ inputs.allowed-tools }}
+        SCHEMA: ${{ inputs.schema }}
+        BUDGET: ${{ inputs.max-budget-usd }}
+        OUTPUT: ${{ inputs.output }}
+      run: |
+        args=(-p --output-format json --permission-mode acceptEdits --max-budget-usd "$BUDGET" --allowedTools "$TOOLS")
+        if [ -n "$SCHEMA" ]; then args+=(--json-schema "$SCHEMA"); fi
+        printf '%s' "$PROMPT" | claude "${args[@]}" > "$RUNNER_TEMP/$OUTPUT"
+        # A run can succeed without the structured output it was asked for.
+        jq -e '(.is_error | not) and (env.SCHEMA == "" or has("structured_output"))' "$RUNNER_TEMP/$OUTPUT" > /dev/null || { jq . "$RUNNER_TEMP/$OUTPUT"; exit 1; }

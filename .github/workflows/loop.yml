@@ -1,0 +1,87 @@
+# The loop: each accepted artifact starts the next stage. Off until sdlc.json `automation` turns a stage on.
+# People still accept every artifact, by merging it.
+name: Loop
+on:
+  push:
+    branches: [main]
+    paths: ["intent/**"]
+  workflow_dispatch:
+permissions: { contents: read, pull-requests: read }
+concurrency: { group: loop }
+jobs:
+  route:
+    runs-on: ubuntu-latest
+    outputs: { queue: "${{ steps.queue.outputs.queue }}" }
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0, persist-credentials: false }
+      - id: queue
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          # A stage runs once: a branch that ever had a pull request is not started again.
+          ready='[]'
+          while read -r item; do
+            branch=$(jq -r .branch <<< "$item")
+            if [ "$(gh pr list --head "$branch" --state all --json number --jq length)" = 0 ]; then
+              ready=$(jq -c --argjson item "$item" '. + [$item]' <<< "$ready")
+            fi
+          done < <(python3 -m sdlc queue | jq -c '.[]')
+          echo "queue=$ready" >> "$GITHUB_OUTPUT"
+  stage:
+    needs: route
+    if: needs.route.outputs.queue != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: { item: "${{ fromJSON(needs.route.outputs.queue) }}" }
+    env:
+      ID: ${{ matrix.item.id }}
+      BRANCH: ${{ matrix.item.branch }}
+    steps:
+      - uses: actions/checkout@v6
+        with: { ref: main, fetch-depth: 0, persist-credentials: false }
+      - run: |
+          git config user.name "sdlc-agent[bot]"
+          git config user.email "sdlc-agent@users.noreply.github.com"
+          git switch -c "$BRANCH"
+      - uses: ./.github/actions/claude
+        with:
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          allowed-tools: "Read,Edit,Write,Grep,Glob,Skill,Agent,Bash(git status *),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git add *),Bash(git commit *),Bash(python -m sdlc *)"
+          max-budget-usd: "10"
+          prompt: |
+            Use the ${{ matrix.item.skill }} skill for the change `${{ matrix.item.id }}`. This run is unattended.
+            The branch is already checked out. Commit your work; a later step pushes it and opens the pull request.
+            Nobody can answer questions, so record each one under Open questions or Risks and do not guess.
+      - name: Independent confidence gate, in a fresh context
+        uses: ./.github/actions/claude
+        with:
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          allowed-tools: "Read,Grep,Glob,Bash(git diff *),Bash(git log *),Bash(git show *)"
+          output: gate.json
+          schema: '{"type":"object","required":["verdict","reasons"],"properties":{"verdict":{"enum":["continue","escalate"]},"reasons":{"type":"array","items":{"type":"string"}}}}'
+          prompt: |
+            Follow .claude/agents/stage-gate.md. Judge the ${{ matrix.item.stage }} stage of intent/${{ matrix.item.id }}:
+            everything on this branch since origin/main.
+      - id: verdict
+        run: |
+          python -m sdlc check > "$RUNNER_TEMP/check.txt" && gates=pass || gates=fail
+          verdict=$(jq -r .structured_output.verdict "$RUNNER_TEMP/gate.json")
+          if [ "$gates" = pass ] && [ "$verdict" = continue ]; then label=ready-for-review; else label=needs-human; fi
+          echo "label=$label" >> "$GITHUB_OUTPUT"
+          {
+            echo "Written by the agent for \`intent/$ID/\`. **Merging this accepts it.**"
+            echo; echo "**Independent gate: $verdict**"; echo
+            jq -r '.structured_output.reasons[] | "- " + .' "$RUNNER_TEMP/gate.json"
+            echo; echo "**Deterministic checks: $gates**"; echo; cat "$RUNNER_TEMP/check.txt"
+          } > "$RUNNER_TEMP/body.md"
+      - uses: ./.github/actions/open-pr
+        with:
+          token: ${{ secrets.SDLC_BOT_TOKEN }}
+          branch: ${{ matrix.item.branch }}
+          title: "${{ matrix.item.stage }}: ${{ matrix.item.id }}"
+          body-file: ${{ runner.temp }}/body.md
+          paths: intent/${{ matrix.item.id }}
+          labels: ${{ steps.verdict.outputs.label }}

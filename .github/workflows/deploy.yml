@@ -1,0 +1,25 @@
+# Set required reviewers on the `production` environment: that is the release manager's gate, outside the agent's reach.
+name: Deploy
+run-name: "Deploy ${{ inputs.version }} to ${{ inputs.environment }}"
+on:
+  workflow_dispatch:
+    inputs:
+      environment: { type: choice, options: [development, staging, production], default: development }
+      version: { required: true, description: "Version; production needs releases/<version>.md merged to main" }
+permissions: { contents: read, id-token: write }
+concurrency: { group: "deploy-${{ inputs.environment }}" }
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v6
+        with: { ref: main, fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.13" }
+      - env:
+          TARGET: ${{ inputs.environment }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          python -m sdlc deploy "$TARGET" "$VERSION"
+          python -m sdlc env-status "$TARGET"

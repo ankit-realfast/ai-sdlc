@@ -1,0 +1,36 @@
+# The gates again, on the finished diff. A local hook can be bypassed; a required check cannot.
+name: Harness
+on:
+  pull_request:
+  push: { branches: [main] }
+permissions: { contents: read }
+jobs:
+  gates:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0, ref: "${{ github.event.pull_request.head.sha }}", persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.13" }
+      - name: Check the diff with main's gates, so a pull request cannot loosen its own
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/main" origin/main
+          if [ -f "$RUNNER_TEMP/main/sdlc.json" ]; then
+            export PYTHONPATH="$RUNNER_TEMP/main" SDLC_CONFIG="$RUNNER_TEMP/main/sdlc.json"
+            python "$RUNNER_TEMP/main/sdlc/__main__.py" check
+          else
+            echo "main has no harness yet; this pull request installs it"
+          fi
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.13" }
+      - run: pip install pyyaml==6.0.3
+      - name: The harness's own tests
+        run: python -m sdlc.tests
+      - name: The product's build, lint and tests
+        run: python -m sdlc verify

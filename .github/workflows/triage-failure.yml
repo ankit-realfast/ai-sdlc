@@ -1,0 +1,27 @@
+name: Triage failure
+on:
+  workflow_run:
+    workflows: [Harness, Deploy]
+    types: [completed]
+permissions: { contents: read, actions: read, pull-requests: write }
+jobs:
+  triage:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: ./.github/actions/claude
+        with:
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github-read-token: ${{ github.token }}
+          allowed-tools: "Read,Grep,Glob,Skill,Bash(gh run view *),Bash(gh run list *),Bash(git log *),Bash(git show *)"
+          max-budget-usd: "1"
+          prompt: "/triage-build ${{ github.event.workflow_run.id }}"
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+        run: |
+          jq -r .result "$RUNNER_TEMP/claude-output.json" | tee -a "$GITHUB_STEP_SUMMARY" > "$RUNNER_TEMP/triage.md"
+          if [ -n "$PR" ]; then gh pr comment "$PR" --body-file "$RUNNER_TEMP/triage.md"; fi

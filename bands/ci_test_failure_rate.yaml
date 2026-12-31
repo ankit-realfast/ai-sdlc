@@ -1,0 +1,10 @@
+metric: ci_test_failure_rate
+source: python -m sdlc.sources ci_test_failure_rate
+baseline: rolling_30d
+rules: western_electric
+bad: up
+min_sigma: 0.02   # stops a perfectly quiet month from making one failure a 3 sigma event
+tiers:
+  1sigma: { action: log }
+  2sigma: { action: diagnose, tools: "Read,Grep,Glob,Bash(gh run view *),Bash(gh run list *),Bash(git log *)" }
+  3sigma: { action: propose, routes: [pull_request] }

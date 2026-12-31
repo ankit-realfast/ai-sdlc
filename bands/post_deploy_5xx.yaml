@@ -1,0 +1,13 @@
+# Needs PROMETHEUS_URL and a query that matches your metrics. Then set enabled to true.
+enabled: false
+metric: post_deploy_5xx
+source: python -m sdlc.sources prometheus "sum(rate(http_requests_total{status=~'5..'}[30m]))/sum(rate(http_requests_total[30m]))"
+baseline: rolling_30d
+rules: western_electric
+bad: up
+min_sigma: 0.001
+tiers:
+  1sigma: { action: log }
+  2sigma: { action: diagnose, tools: "Read,Grep,Glob,Bash(gh run list *),Bash(git log *)" }
+  # The rollback runs only when "rollback-deploy" is in approved_runbooks in sdlc.json.
+  3sigma: { action: propose, routes: [pull_request, "runbook:rollback-deploy"] }

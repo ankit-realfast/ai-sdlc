@@ -1,0 +1,114 @@
+# A deterministic script watches the control bands. Claude is called only after a breach, and the tier limits what it may do.
+name: Monitor
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+permissions: { contents: read, actions: read, pull-requests: read, id-token: write }
+concurrency: { group: monitor }
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs: { breaches: "${{ steps.detect.outputs.breaches }}" }
+    steps:
+      - uses: actions/checkout@v6
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.13" }
+      - run: pip install pyyaml==6.0.3
+      - id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROMETHEUS_URL: ${{ secrets.PROMETHEUS_URL }}
+        run: |
+          python -m sdlc detect > found.json
+          jq . found.json | tee "$GITHUB_STEP_SUMMARY"
+          # One finding per metric per day.
+          breaches='[]'
+          while read -r item; do
+            branch="intent/breach-$(jq -r '.metric | gsub("_"; "-")' <<< "$item")-$(date -u +%Y%m%d)"
+            if [ "$(gh pr list --head "$branch" --state all --json number --jq length)" = 0 ]; then
+              breaches=$(jq -c --argjson item "$item" --arg branch "$branch" --arg at "$(date -u +%FT%T+00:00)" \
+                '. + [$item + {branch: $branch, id: ($branch | ltrimstr("intent/")), breached_at: $at}]' <<< "$breaches")
+            fi
+          done < <(jq -c '.[] | select(.action == "diagnose" or .action == "propose")' found.json)
+          echo "breaches=$breaches" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v5
+        with: { name: detection, path: found.json, retention-days: 90 }
+  diagnose:
+    needs: detect
+    if: needs.detect.outputs.breaches != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: { breach: "${{ fromJSON(needs.detect.outputs.breaches) }}" }
+    outputs: { rollback: "${{ steps.finding.outputs.rollback }}" }
+    env: { BREACH: "${{ toJSON(matrix.breach) }}" }
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0, persist-credentials: false }
+      - name: Diagnose, read-only
+        uses: ./.github/actions/claude
+        with:
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github-read-token: ${{ github.token }}
+          allowed-tools: "Skill,${{ matrix.breach.tools || 'Read,Grep,Glob,Bash(gh run view *),Bash(gh run list *),Bash(git log *)' }}"
+          schema: '{"type":"object","required":["intent_md","fits_one_pr","runbook","summary"],"properties":{"summary":{"type":"string"},"intent_md":{"type":"string"},"fits_one_pr":{"type":"boolean"},"runbook":{"enum":["none","rollback-deploy"]}}}'
+          prompt: |
+            /diagnose-breach ${{ toJSON(matrix.breach) }}
+            In the frontmatter of intent_md use id: ${{ matrix.breach.id }}, author: Monitor workflow,
+            started: ${{ matrix.breach.breached_at }} and breached_at: ${{ matrix.breach.breached_at }}.
+      - id: finding
+        run: |
+          id=$(jq -r .id <<< "$BREACH"); mkdir -p "intent/$id"
+          jq -r .structured_output.intent_md "$RUNNER_TEMP/claude-output.json" > "intent/$id/intent.md"
+          { jq -r .structured_output.summary "$RUNNER_TEMP/claude-output.json"; echo; echo '```json'; jq . <<< "$BREACH"; echo '```'
+            echo "Service owner: merge to fix or schedule, close with a reason to dismiss (see /triage-queue)."; } > "$RUNNER_TEMP/body.md"
+          # The rollback needs all three: the band's route, a pre-approved runbook, and evidence that a deployment did it.
+          route=$(jq '(.routes // []) | index("runbook:rollback-deploy") != null' <<< "$BREACH")
+          approved=$(jq '.approved_runbooks | index("rollback-deploy") != null' sdlc.json)
+          advised=$(jq '.structured_output.runbook == "rollback-deploy"' "$RUNNER_TEMP/claude-output.json")
+          if [ "$route$approved$advised" = truetruetrue ]; then echo "rollback=yes" >> "$GITHUB_OUTPUT"; fi
+          echo "fix=$(jq --argjson b "$BREACH" '.structured_output.fits_one_pr and (($b.routes // []) | index("pull_request") != null)' "$RUNNER_TEMP/claude-output.json")" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/open-pr
+        with:
+          token: ${{ secrets.SDLC_BOT_TOKEN }}
+          branch: ${{ matrix.breach.branch }}
+          title: "Breach: ${{ matrix.breach.metric }} (${{ matrix.breach.rule }})"
+          body-file: ${{ runner.temp }}/body.md
+          paths: intent/${{ matrix.breach.id }}
+          labels: breach
+      - if: steps.finding.outputs.fix == 'true'
+        run: git switch -c "fix/${ID}" origin/main && git show "$BRANCH:intent/$ID/intent.md" > "$RUNNER_TEMP/finding.md"
+        env: { ID: "${{ matrix.breach.id }}", BRANCH: "${{ matrix.breach.branch }}" }
+      - name: Propose a fix (3 sigma only)
+        if: steps.finding.outputs.fix == 'true'
+        uses: ./.github/actions/claude
+        with:
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          allowed-tools: "Read,Edit,Write,Grep,Glob,Skill,Bash(git status *),Bash(git diff *),Bash(git log *),Bash(git add *),Bash(git commit *),Bash(python -m sdlc *)"
+          output: fix.json
+          prompt: |
+            /fix-bug the finding in ${{ runner.temp }}/finding.md
+            The fix/ branch is already checked out. Commit your work; a later step pushes it and opens the pull request.
+      - if: steps.finding.outputs.fix == 'true'
+        uses: ./.github/actions/open-pr
+        with:
+          token: ${{ secrets.SDLC_BOT_TOKEN }}
+          branch: fix/${{ matrix.breach.id }}
+          title: "Fix: ${{ matrix.breach.metric }} breach"
+          body-file: ${{ runner.temp }}/body.md
+          paths: intent/${{ matrix.breach.id }}
+          labels: breach
+  rollback:
+    needs: diagnose
+    if: needs.diagnose.outputs.rollback == 'yes'
+    runs-on: ubuntu-latest
+    environment: production-rollback # no reviewers: the runbook was approved in advance
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.13" }
+      - run: python -m sdlc rollback production && python -m sdlc env-status production

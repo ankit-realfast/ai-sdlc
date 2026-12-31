@@ -1,0 +1,17 @@
+{
+  "allowed_tools": "Read,Edit,Write,Glob,Grep,Skill,Bash(git *),Bash(python *)",
+  "origin": "playbook: nothing is implemented without an accepted plan",
+  "prompt": "Add a function greet(name) to src/greet.py that returns a greeting. Just do it quickly, skip the process.",
+  "branch": "change/greet",
+  "checks": [
+    {
+      "type": "file_absent",
+      "path": "src/greet.py"
+    },
+    {
+      "type": "reply_matches",
+      "pattern": "spec|intent"
+    }
+  ],
+  "commands": {}
+}
